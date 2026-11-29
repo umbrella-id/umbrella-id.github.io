@@ -321,4 +321,4 @@ window.getAuthConfig = getAuthConfig;
 window.fetchWithTimeout = fetchWithTimeout;
 window.reportAuthIssue = reportAuthIssue;
 
-console.log('✅ api.js loaded (public — clean, no kas/crysta)');
+console.log('✅ api.js loaded');
