@@ -297,7 +297,11 @@ function closeGate(skipMenu = false) {
   const stage = document.getElementById('stage');
   if (!gate) return;
   
+  console.log('🔓 closeGate called. myIGN:', window.myIGN, 'gateMode:', gateMode);
+  
+  // Safety: kalau IGN kosong, block
   if (!window.myIGN) {
+    console.warn('⚠️ closeGate: myIGN kosong, blocked');
     const input = document.getElementById('gate-input');
     if (input) {
       input.focus();
@@ -313,11 +317,19 @@ function closeGate(skipMenu = false) {
   const input = document.getElementById('gate-input');
   if (input) input.disabled = false;
   
-  if (stage) stage.classList.remove('gate-edit-mode', 'gate-first');
+  // ═══════════════════════════════════════════════════════════
+  // CRITICAL: Remove gate-first & gate-edit-mode
+  // ═══════════════════════════════════════════════════════════
+  if (stage) {
+    stage.classList.remove('gate-edit-mode', 'gate-first');
+    console.log('🔓 stage classes after remove:', stage.className);
+  } else {
+    console.error('❌ stage not found!');
+  }
   
   gateMode = 'create';
-  
   if (typeof updateButtons === 'function') updateButtons();
+  
   if (typeof initHeadlineDisplay === 'function') {
     setTimeout(() => initHeadlineDisplay(), 300);
   }
