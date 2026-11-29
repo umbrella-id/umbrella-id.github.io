@@ -346,7 +346,6 @@ async function ensureGuestSession() {
     const token = localStorage.getItem('umbrella_session_token');
     const uid = localStorage.getItem('u_uid');
     
-    // === M- SESSION (member verified) ===
     if (uid && uid.startsWith('M-') && token) {
       try {
         const data = await API.validateGuestSession(uid, token);
@@ -354,30 +353,22 @@ async function ensureGuestSession() {
           window.myUID = uid;
           return { uid, token };
         }
-      } catch(e) {
-        console.warn('Session validation error (M-):', e);
-      }
-      // Token invalid / expired → purge full
+      } catch(e) {}
       purgeUserLocalState(uid);
     }
     
-    // === G- SESSION (guest) ===
     if (uid && uid.startsWith('G-') && token) {
       try {
         const data = await API.validateGuestSession(uid, token);
         if (data.valid) {
           window.myUID = uid;
-          console.log('✅ Guest session valid:', uid);
           return { uid, token };
         }
-      } catch(e) {
-        console.warn('Session validation error (G-):', e);
-      }
-      // Token invalid / expired → purge full
+      } catch(e) {}
       purgeUserLocalState(uid);
     }
     
-    // === CREATE FRESH GUEST SESSION ===
+    // CREATE FRESH GUEST SESSION
     try {
       const ua = (navigator.userAgent || 'unknown').substring(0, 100);
       const data = await API.createGuestSession(ua);
@@ -386,7 +377,6 @@ async function ensureGuestSession() {
         localStorage.setItem('u_uid', data.uid);
         localStorage.setItem('umbrella_session_token', data.sessionToken);
         window.myUID = data.uid;
-        console.log('✅ Guest session created:', data.uid);
         return { uid: data.uid, token: data.sessionToken };
       }
       
