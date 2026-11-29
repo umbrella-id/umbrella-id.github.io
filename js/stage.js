@@ -223,4 +223,4 @@ window.loadBackground = loadBackground;
 window.loadNpc = loadNpc;
 window.checkAndLoadNpc = checkAndLoadNpc;
 
-console.log('✅ stage.js loaded (V4 — Blob Fix + NPC)');
+console.log('✅ stage.js loaded');
