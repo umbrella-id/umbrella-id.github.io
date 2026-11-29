@@ -260,7 +260,6 @@ async function submitStage2() {
         
         if (data.success) {
           localStorage.setItem('u_uid', data.webUID);
-          localStorage.setItem('u_web_uid', data.webUID);
           
           // BARU: simpan session token
           if (data.sessionToken) {
@@ -625,7 +624,6 @@ async function submitLoginModal() {
         
         if (data.success) {
           localStorage.setItem('u_uid', data.webUID);
-          localStorage.setItem('u_web_uid', data.webUID);
           
           // BARU: simpan session token
           if (data.sessionToken) {
@@ -782,7 +780,6 @@ function executeLogout() {
   // Clear semua jejak (gabungan guest + member)
   localStorage.removeItem('u_uid');
   localStorage.removeItem('u_ign');
-  localStorage.removeItem('u_web_uid');
   localStorage.removeItem('u_class');
   localStorage.removeItem('u_ign_changed_at');
   localStorage.removeItem('u_last_verify');
@@ -999,7 +996,6 @@ async function submitLupaStage2() {
     
     if (data.success) {
       localStorage.setItem('u_uid', data.webUID);
-      localStorage.setItem('u_web_uid', data.webUID);
       
       // BARU: simpan session token
       if (data.sessionToken) {
