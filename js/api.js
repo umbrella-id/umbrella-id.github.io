@@ -1,6 +1,10 @@
 /**
- * api.js — Public Web (headline, info, gallery, chat, mail, akun)
- * Tanpa kas, tanpa crysta. Konten dari GAS-Content, auth dari GAS-Auth.
+ * api.js — Public Web (V2 — In-Flight Dedup + Preload)
+ * 
+ * Perubahan V2:
+ * - getAuthConfig: tambah _authConfigInFlight dedup
+ * - getAuthConfig: cek window.__preloadAuthConfig (dari <head>)
+ * - getContent: sudah punya _contentPromise dedup
  */
 
 const GAS_CONTENT_URL = 'https://script.google.com/macros/s/AKfycbzlxIQc75KaCjn_05YhbQP3VMzP4W0NqpuJrGk8Vjm0F81NixhQ6RE_g55wMq_vf8cPVw/exec';
@@ -9,6 +13,7 @@ let _authConfigCache = null, _authConfigCacheTime = 0;
 const AUTH_CONFIG_TTL = 5 * 60 * 1000;
 let _contentCache = null, _contentPromise = null;
 let _authConfigNegativeUntil = 0;
+let _authConfigInFlight = null;
 
 // === FETCH WITH TIMEOUT ===
 function fetchWithTimeout(url, options, timeoutMs) {
@@ -18,40 +23,73 @@ function fetchWithTimeout(url, options, timeoutMs) {
     .finally(() => clearTimeout(t));
 }
 
+// ══════════════════════════════════════════════════════════════════
+// GET AUTH CONFIG — Preload check + In-Flight Dedup
+// ══════════════════════════════════════════════════════════════════
 async function getAuthConfig() {
   const now = Date.now();
   
+  // Memory cache hit
   if (_authConfigCache && (now - _authConfigCacheTime) < AUTH_CONFIG_TTL) {
     return _authConfigCache;
   }
   
-  // NEW: negative cache — jangan spam server yang sudah down
+  // ═══════════════════════════════════════════════════════════
+  // PRELOAD: dari <head> script (jika ada)
+  // ═══════════════════════════════════════════════════════════
+  if (window.__preloadAuthConfig) {
+    const preload = window.__preloadAuthConfig;
+    window.__preloadAuthConfig = null;
+    if (preload.status === 'success' && preload.activeUrl) {
+      _authConfigCache = { activeUrl: preload.activeUrl, active: preload.active, total: preload.total };
+      _authConfigCacheTime = now;
+      _authConfigNegativeUntil = 0;
+      window.__umbrellaAuthUrl = preload.activeUrl;
+      console.log('✅ Auth config from <head> preload');
+      return _authConfigCache;
+    }
+  }
+  
+  // ═══════════════════════════════════════════════════════════
+  // IN-FLIGHT DEDUP: kalau sudah ada request jalan, tunggu yang sama
+  // ═══════════════════════════════════════════════════════════
+  if (_authConfigInFlight) {
+    console.log('⏭️ getAuthConfig: reuse in-flight');
+    return _authConfigInFlight;
+  }
+  
+  // Negative cache
   if (now < _authConfigNegativeUntil) {
     throw new Error('Server sedang sibuk. Coba lagi dalam ' + 
                     Math.ceil((_authConfigNegativeUntil - now) / 1000) + ' detik.');
   }
   
-  try {
-    const res = await fetchWithTimeout(GAS_CONTENT_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-      body: JSON.stringify({ action: 'getAuthConfig' })
-    }, 5000);
-    const data = await res.json();
-    if (data.status === 'success' && data.activeUrl) {
-      _authConfigCache = { activeUrl: data.activeUrl, active: data.active, total: data.total };
-      _authConfigCacheTime = now;
-      _authConfigNegativeUntil = 0;
-      window.__umbrellaAuthUrl = data.activeUrl;  // ← expose untuk logout beacon
-      return _authConfigCache;
+  _authConfigInFlight = (async () => {
+    try {
+      const res = await fetchWithTimeout(GAS_CONTENT_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ action: 'getAuthConfig' })
+      }, 5000);
+      const data = await res.json();
+      if (data.status === 'success' && data.activeUrl) {
+        _authConfigCache = { activeUrl: data.activeUrl, active: data.active, total: data.total };
+        _authConfigCacheTime = now;
+        _authConfigNegativeUntil = 0;
+        window.__umbrellaAuthUrl = data.activeUrl;
+        return _authConfigCache;
+      }
+    } catch(e) {
+      console.warn('getAuthConfig error:', e.message);
+    } finally {
+      _authConfigInFlight = null;
     }
-  } catch(e) {
-    console.warn('getAuthConfig error:', e.message);
-  }
+    
+    _authConfigNegativeUntil = now + 30000;
+    throw new Error('Gagal resolve auth URL. Server sedang sibuk.');
+  })();
   
-  // Gagal — set cooldown 30 detik
-  _authConfigNegativeUntil = now + 30000;
-  throw new Error('Gagal resolve auth URL. Server sedang sibuk.');
+  return _authConfigInFlight;
 }
 
 window.handleFetchError = function(err, defaultMsg) {
@@ -78,7 +116,7 @@ async function reportAuthIssue(failedUrl) {
       headers: { 'Content-Type': 'text/plain;charset=utf-8' },
       body: JSON.stringify({
         action: 'reportAuthIssue',
-        uid: simpleHash(window.myUID || ''),   // ← hash, bukan raw
+        uid: simpleHash(window.myUID || ''),
         failedUrl: failedUrl
       })
     }, 5000);
@@ -156,7 +194,7 @@ async function authFetch(action, payload, options) {
   }
 }
 
-// === AUTH GET (untuk endpoint GET seperti getGateQuestion) ===
+// === AUTH GET ===
 async function authGet(action, params) {
   const config = await getAuthConfig();
   let url = config.activeUrl + '?action=' + action;
@@ -187,7 +225,6 @@ async function contentFetch(action, params) {
 
 // === API WRAPPER ===
 const API = {
-  // === CONTENT (public only) ===
   async getContent() {
     if (_contentCache) return _contentCache;
     if (_contentPromise) return _contentPromise;
@@ -203,12 +240,10 @@ const API = {
     return this.getContent();
   },
   
-  // === GATE ===
   async checkAccessCode(code, userAgent) {
     return authFetch('checkAccessCode', { code, userAgent }, { isWrite: true });
   },
   
-  // === GUEST SESSION ===
   async createGuestSession(userAgent, ign) {
     return authFetch('createGuestSession', { userAgent, ign: ign || '' }, { isWrite: true });
   },
@@ -221,7 +256,6 @@ const API = {
     return authFetch('updateIgnSelf', { token, newIgn }, { isWrite: true });
   },
   
-  // === MAIL ===
   async sendMail(uid, ign, msg, category) {
     const token = localStorage.getItem('umbrella_session_token') || '';
     return authFetch('sendMail', { uid, ign, msg, category, token }, { isWrite: true });
@@ -239,7 +273,6 @@ const API = {
     return authFetch('getMailHistory', { uid, token });
   },
   
-  // === ACCOUNT ===
   async checkAccountStatus(uid) {
     return authFetch('checkAccountStatus', { uid });
   },
@@ -280,7 +313,6 @@ const API = {
     return authFetch('memberLogout', { token }, { isWrite: true });
   },
   
-  // === CHAT ===
   async getChats(uid, ign, isMuted, muteExpiry) {
     const token = localStorage.getItem('umbrella_session_token') || '';
     const ua = (navigator.userAgent || 'unknown').substring(0, 100);
@@ -307,7 +339,6 @@ const API = {
     return authFetch('sendPresence', { token, mode });
   },
   
-  // === SARAN ===
   async submitSaran(uid, token, message) {
     return authFetch('submitSaran', { uid, token, message }, { isWrite: true });
   }
@@ -321,4 +352,4 @@ window.getAuthConfig = getAuthConfig;
 window.fetchWithTimeout = fetchWithTimeout;
 window.reportAuthIssue = reportAuthIssue;
 
-console.log('✅ api.js loaded');
+console.log('✅ api.js V2 loaded (In-Flight Dedup + Preload)');
