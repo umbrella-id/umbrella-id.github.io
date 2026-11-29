@@ -1,13 +1,10 @@
 /**
- * stage.js — Auto-scale + Orientasi + Background Dinamis V4
+ * stage.js — Auto-scale + Orientasi + Background Dinamis V5
  * 
- * Perubahan dari V3:
- * - Fix bug blob URL expired (ERR_FILE_NOT_FOUND)
- * - Blob URL tidak lagi disimpan di sessionStorage (blob tidak bisa cross-session)
- * - Selalu fetch bg-img setiap load + create blob baru
- * - Revoke blob lama untuk cegah memory leak
- * - Fetch bg-img di-cache browser via ?v=version — tetap cepat
- * - NPC lazy load tetap ada
+ * Perubahan V5:
+ * - window.load → DOMContentLoaded (layout siap ~100-500ms lebih awal)
+ * - Content preload fire lebih agresif (300-350ms, bukan 500-700ms)
+ * - Parallel dengan identity.js validation
  */
 
 function isPortrait() {
@@ -44,7 +41,7 @@ function updateLayout() {
 }
 
 // ==========================================
-// BACKGROUND LOADER — DUAL FILE (JSON + BINARY)
+// BACKGROUND LOADER
 // ==========================================
 
 const BG_JSON_URL = 'https://raw.githubusercontent.com/umbrella-id/umbrella-id.github.io/main/upload/bg.json';
@@ -59,7 +56,6 @@ const FORMAT_TO_MIME = {
     'avif': 'image/avif'
 };
 
-// Global reference untuk blob URL aktif (untuk di-revoke)
 window.__umbrella_current_blob = null;
 
 async function loadBackground() {
@@ -69,21 +65,18 @@ async function loadBackground() {
     document.documentElement.style.backgroundColor = '#030208';
     
     try {
-        // 1. Fetch bg.json (metadata)
         const res = await fetch(BG_JSON_URL, { cache: 'no-cache' });
         
         if (!res.ok) throw new Error('bg.json tidak ada');
         
         const config = await res.json();
         
-        // 2. Cek status
         if (config.status !== 'aktif') {
             console.log('🎨 Status nonaktif, pakai default');
             applyDefaultBackground(bgEl);
             return;
         }
         
-        // 3. Fetch binary image (SELALU — blob URL tidak bisa cross-session)
         console.log('🔄 Fetch bg-img (binary)...');
         const imgRes = await fetch(BG_IMG_URL + '?v=' + (config.version || Date.now()), { cache: 'no-cache' });
         
@@ -91,19 +84,16 @@ async function loadBackground() {
         
         const rawBlob = await imgRes.blob();
         
-        // 4. Override MIME (GitHub raw kirim application/octet-stream untuk file tanpa ekstensi)
         const actualMime = FORMAT_TO_MIME[(config.format || '').toLowerCase()] || 'image/jpeg';
         const blob = new Blob([rawBlob], { type: actualMime });
         const blobUrl = URL.createObjectURL(blob);
         
-        // 5. Revoke blob lama (kalau ada) — cegah memory leak
         const oldBlobUrl = window.__umbrella_current_blob;
         if (oldBlobUrl && oldBlobUrl !== blobUrl) {
             try { URL.revokeObjectURL(oldBlobUrl); } catch(e) {}
         }
         window.__umbrella_current_blob = blobUrl;
         
-        // 6. Apply background
         document.documentElement.style.setProperty('--bg-image', `url('${blobUrl}')`);
         console.log('✅ Background custom:', config.format, ((config.size || 0) / 1024).toFixed(0) + 'KB');
         
@@ -123,17 +113,15 @@ function applyDefaultBackground(bgEl) {
 }
 
 // ==========================================
-// NPC / MASKOT — Lazy Load
+// NPC / MASKOT
 // ==========================================
 
 function loadNpc() {
     const container = document.getElementById('npcContainer');
     if (!container) return;
     
-    // Jangan load kalau sudah ada
     if (container.querySelector('.npc-maskot')) return;
     
-    // Jangan load saat gate aktif (user baru)
     const stage = document.getElementById('stage');
     if (stage && (stage.classList.contains('gate-first') || stage.classList.contains('gate-edit-mode'))) {
         console.log('⏸️ NPC ditunda — gate aktif');
@@ -147,8 +135,6 @@ function loadNpc() {
     
     img.onload = () => {
         console.log('✅ NPC loaded');
-        
-        // 🔥 Tandai container ready → plat nama + NPC muncul bersamaan
         container.classList.add('npc-ready');
     };
     
@@ -164,14 +150,13 @@ function checkAndLoadNpc() {
     const stage = document.getElementById('stage');
     if (!stage) return;
     
-    // Load NPC kalau gate tidak aktif
     if (!stage.classList.contains('gate-first') && !stage.classList.contains('gate-edit-mode')) {
         loadNpc();
     }
 }
 
 // ==========================================
-// CLEANUP — Revoke blob saat halaman ditutup
+// CLEANUP
 // ==========================================
 
 window.addEventListener('beforeunload', () => {
@@ -198,20 +183,22 @@ function preloadGallery() {
   if (typeof preloadGalleryData === 'function') preloadGalleryData();
 }
 
-// ==========================================
-// INIT
-// ==========================================
-
-window.addEventListener('load', () => {
+// ══════════════════════════════════════════════════════════════════
+// INIT — DOMContentLoaded (bukan window.load)
+// ══════════════════════════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', () => {
   updateLayout();
-  console.log('✅ Layout siap');
+  console.log('✅ Layout siap (DOMContentLoaded)');
 
+  // Background: fire segera
   setTimeout(loadBackground, 100);
-  setTimeout(preloadAllData, 500);
-  setTimeout(preloadTentang, 700);
-  setTimeout(preloadGallery, 700);
   
-  // 🎭 NPC: cek dulu, kalau gate tidak aktif → load
+  // Content preload: paralel dengan identity.js validation
+  setTimeout(preloadAllData, 300);
+  setTimeout(preloadTentang, 350);
+  setTimeout(preloadGallery, 350);
+  
+  // NPC lazy load
   setTimeout(checkAndLoadNpc, 800);
 });
 
@@ -223,4 +210,4 @@ window.loadBackground = loadBackground;
 window.loadNpc = loadNpc;
 window.checkAndLoadNpc = checkAndLoadNpc;
 
-console.log('✅ stage.js loaded');
+console.log('✅ stage.js V5 loaded (DOMContentLoaded + Agresif Preload)');
