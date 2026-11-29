@@ -209,12 +209,16 @@ const API = {
   },
   
   // === GUEST SESSION ===
-  async createGuestSession(userAgent) {
-    return authFetch('createGuestSession', { userAgent }, { isWrite: true });
+  async createGuestSession(userAgent, ign) {
+    return authFetch('createGuestSession', { userAgent, ign: ign || '' }, { isWrite: true });
   },
   
   async validateGuestSession(uid, token) {
     return authFetch('validateGuestSession', { uid, token });
+  },
+
+  async updateIgnSelf(token, newIgn) {
+    return authFetch('updateIgnSelf', { token, newIgn }, { isWrite: true });
   },
   
   // === MAIL ===
