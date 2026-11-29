@@ -358,4 +358,4 @@ window.kirimChat = kirimChat;
 window.filterPesan = filterPesan;
 window.getMyChatClass = getMyChatClass;
 
-console.log('✅ chat-input.js loaded (V4 — Hapus Deteksi Admin)');
+console.log('✅ chat-input.js loaded');
