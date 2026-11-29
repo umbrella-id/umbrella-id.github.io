@@ -693,4 +693,4 @@ window.closeLightbox = closeLightbox;
 window.lightboxPrev = lightboxPrev;
 window.lightboxNext = lightboxNext;
 
-console.log("✅ gallery.js loaded (V3 — Fullscreen + Zoom)");
+console.log("✅ gallery.js loaded");
