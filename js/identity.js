@@ -173,7 +173,7 @@ function openGate(mode = 'first') {
 }
 
 // ===== SIMPAN IDENTITY =====
-function saveIdentity() {
+async function saveIdentity() {
   const input = document.getElementById('gate-input');
   if (!input) return;
 
@@ -191,24 +191,57 @@ function saveIdentity() {
 
   const newIgn = result.value;
 
-  if (gateMode === 'change' && newIgn === window.myIGN) {
-    showGateMessage('Nama baru sama dengan nama lama');
+  // ═══════════════════════════════════════════════════════════════
+  // SYNC KE SERVER (source of truth)
+  // ═══════════════════════════════════════════════════════════════
+  const token = localStorage.getItem('umbrella_session_token');
+  if (!token) {
+    showGateMessage('Sesi tidak valid. Refresh halaman.');
     return;
   }
-
-  window.myIGN = newIgn;
-  localStorage.setItem(STORAGE_IGN, window.myIGN);
-
-  if (gateMode === 'change') {
-    localStorage.setItem(STORAGE_LAST_CHANGE, Date.now().toString());
+  
+  input.disabled = true;
+  const saveBtn = document.getElementById('gate-save-btn');
+  if (saveBtn) saveBtn.disabled = true;
+  
+  try {
+    const data = await API.updateIgnSelf(token, newIgn);
+    
+    if (data.status === 'success') {
+      window.myIGN = data.ign;
+      localStorage.setItem(STORAGE_IGN, data.ign);
+      
+      updateIdentityUI();
+      closeGate(true);
+      
+      setTimeout(() => {
+        if (typeof window.loadNpc === 'function') window.loadNpc();
+      }, 500);
+      return;
+    }
+    
+    if (data.status === 'rejected') {
+      if (data.reason === 'ign_already_set') {
+        showGateMessage('Nama sudah diatur. Tidak bisa diubah.');
+      } else if (data.reason === 'invalid_ign') {
+        showGateMessage(data.message || 'Nama tidak valid');
+      } else if (data.reason === 'invalid_token') {
+        showGateMessage('Sesi tidak valid. Refresh halaman.');
+        purgeUserLocalState(window.myUID);
+      } else {
+        showGateMessage(data.message || 'Gagal menyimpan nama');
+      }
+      return;
+    }
+    
+    showGateMessage(data.message || 'Gagal menyimpan nama');
+  } catch(e) {
+    console.error('saveIdentity error:', e);
+    showGateMessage('Koneksi gagal. Coba lagi.');
+  } finally {
+    input.disabled = false;
+    if (saveBtn) saveBtn.disabled = false;
   }
-
-  updateIdentityUI();
-  closeGate(true);
-
-  setTimeout(() => {
-      if (typeof window.loadNpc === 'function') window.loadNpc();
-  }, 500);
 }
 
 // ===== TUTUP GATE =====
@@ -346,38 +379,68 @@ async function ensureGuestSession() {
     const token = localStorage.getItem('umbrella_session_token');
     const uid = localStorage.getItem('u_uid');
     
+    // === M- SESSION (member) ===
     if (uid && uid.startsWith('M-') && token) {
       try {
         const data = await API.validateGuestSession(uid, token);
         if (data.valid) {
           window.myUID = uid;
-          return { uid, token };
+          // ═══ SYNC IGN DARI SERVER ═══
+          if (data.ign) {
+            window.myIGN = data.ign;
+            localStorage.setItem(STORAGE_IGN, data.ign);
+            console.log('✅ IGN Member loaded :', data.ign);
+          }
+          return { uid, token, ign: data.ign || '' };
         }
-      } catch(e) {}
+      } catch(e) {
+        console.warn('Session validation error (M-):', e);
+      }
       purgeUserLocalState(uid);
     }
     
+    // === G- SESSION (guest) ===
     if (uid && uid.startsWith('G-') && token) {
       try {
         const data = await API.validateGuestSession(uid, token);
         if (data.valid) {
           window.myUID = uid;
-          return { uid, token };
+          // ═══ SYNC IGN DARI SERVER ═══
+          if (data.ign) {
+            window.myIGN = data.ign;
+            localStorage.setItem(STORAGE_IGN, data.ign);
+            console.log('✅ IGN Guest loaded :', data.ign);
+          }
+          return { uid, token, ign: data.ign || '' };
         }
-      } catch(e) {}
+      } catch(e) {
+        console.warn('Session validation error (G-):', e);
+      }
       purgeUserLocalState(uid);
     }
     
-    // CREATE FRESH GUEST SESSION
+    // === CREATE FRESH GUEST SESSION ===
     try {
       const ua = (navigator.userAgent || 'unknown').substring(0, 100);
-      const data = await API.createGuestSession(ua);
+      
+      // ═══ Ambil IGN dari localStorage (user mungkin sudah set sebelum session dibuat) ═══
+      const pendingIgn = localStorage.getItem(STORAGE_IGN) || '';
+      
+      const data = await API.createGuestSession(ua, pendingIgn);
       
       if (data.status === 'success' && data.uid && data.sessionToken) {
         localStorage.setItem('u_uid', data.uid);
         localStorage.setItem('umbrella_session_token', data.sessionToken);
         window.myUID = data.uid;
-        return { uid: data.uid, token: data.sessionToken };
+        
+        // ═══ Simpan IGN dari server (sanitized) ═══
+        if (data.ign) {
+          window.myIGN = data.ign;
+          localStorage.setItem(STORAGE_IGN, data.ign);
+        }
+        
+        console.log('✅ Guest session created:', data.uid, 'ign:', data.ign);
+        return { uid: data.uid, token: data.sessionToken, ign: data.ign || '' };
       }
       
       if (data.status === 'rate_limited') {
