@@ -1,16 +1,15 @@
 /**
- * identity.js — Identity Gate (Server-Authoritative IGN)
+ * identity.js — Identity Gate (Server-Authoritative IGN) V4
  * 
- * Prinsip:
- *   - window.myIGN = source of truth (dari server, in-memory)
- *   - localStorage: HANYA u_uid + umbrella_session_token
- *   - Gate detection: berdasarkan session state (server), bukan lokal
+ * Perubahan V4:
+ * - Stage tampil INSTAN (tidak tunggu validasi)
+ * - Validasi jalan di background (tidak block DOMContentLoaded)
+ * - Gate decision dieksekusi setelah validasi selesai
  * 
- * 3 Kondisi Gate:
- *   1. No session (u_uid/token kosong) → create fresh, needsName
- *   2. Session invalid (server reject) → purge, create fresh, needsName
- *   3. Session valid tapi ign kosong → needsName
- *   4. Session valid + ign ada → UI tampil
+ * 3 Jalur:
+ *   Jalur 1: Validasi (getAuthConfig → validateGuestSession) — background
+ *   Jalur 2: Stage tampil instan — DOMContentLoaded sync
+ *   Jalur 3: Content preload — fire paralel via API.getContent() (di modul lain)
  */
 
 // ===== KONSTANTA =====
@@ -29,7 +28,6 @@ function updateIdentityUI() {
   const ign = window.myIGN || '';
   console.log('[updateIdentityUI] myIGN:', ign || '(kosong)');
   
-  // Update semua tempat display IGN (sesuai element di web publik)
   const ids = ['current-ign-display', 'modal-ign-display', 'user-name-display'];
   for (const id of ids) {
     const el = document.getElementById(id);
@@ -53,42 +51,30 @@ function clearGateMessage() {
   el.classList.remove('show', 'success');
 }
 
-// ===== VALIDASI IGN CLIENT-SIDE (quick feedback) =====
+// ===== VALIDASI IGN CLIENT-SIDE =====
 function sanitizeIGN(raw) {
   if (!raw || typeof raw !== 'string') return { error: 'Nama tidak boleh kosong' };
   
   let value = raw.trim();
-  
-  // Remove control chars + zero-width + bidi marks (anti visual spoofing)
   value = value.replace(/[\u0000-\u001F\u007F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
-  
-  // Remove leading formula chars
   value = value.replace(/^[=+\-@]+/, '');
-  
-  // Collapse spaces
   value = value.replace(/\s+/g, ' ').trim();
   
-  // Normalize untuk deteksi "admin"
   const normalized = value.toLowerCase()
     .replace(/0/g, 'o').replace(/1|!|\|/g, 'i').replace(/3/g, 'e')
     .replace(/4|@/g, 'a').replace(/5|\$/g, 's').replace(/7/g, 't')
     .replace(/8/g, 'b').replace(/9/g, 'g')
     .replace(/[^a-z]/g, '');
   
-  if (/admin/.test(normalized)) {
-    return { error: 'Nama tidak boleh mengandung kata "admin"' };
-  }
+  if (/admin/.test(normalized)) return { error: 'Nama tidak boleh mengandung kata "admin"' };
   
-  // Strip HTML special chars
   value = value.replace(/[<>"']/g, '');
-  
   if (value.length > 15) value = value.substring(0, 15).trim();
   if (value === '') return { error: 'Nama tidak boleh kosong' };
   
   return { value: value };
 }
 
-// ===== CEK APAKAH MEMBER =====
 function isMember() {
   const uid = localStorage.getItem(STORAGE_UID) || '';
   return uid.startsWith('M-');
@@ -100,8 +86,8 @@ function purgeUserLocalState(oldUid) {
   localStorage.removeItem(STORAGE_TOKEN);
   localStorage.removeItem('u_web_uid');
   localStorage.removeItem('u_class');
-  localStorage.removeItem('u_ign');           // cleanup sisa versi lama
-  localStorage.removeItem('u_ign_changed_at'); // cleanup sisa versi lama
+  localStorage.removeItem('u_ign');
+  localStorage.removeItem('u_ign_changed_at');
   localStorage.removeItem('umbrella_member_session');
   localStorage.removeItem('umbrella_mute_expiry');
   
@@ -119,7 +105,7 @@ function purgeUserLocalState(oldUid) {
 
 window.purgeUserLocalState = purgeUserLocalState;
 
-// ===== ENSURE GUEST SESSION (server-issued) =====
+// ===== ENSURE GUEST SESSION =====
 async function ensureGuestSession() {
   if (__guestSessionPromise) {
     const current = __guestSessionPromise;
@@ -133,9 +119,7 @@ async function ensureGuestSession() {
     const uid = localStorage.getItem(STORAGE_UID);
     const token = localStorage.getItem(STORAGE_TOKEN);
     
-    // ═══════════════════════════════════════════════════════════
-    // KONDISI 1-3: Ada session lokal → validate ke server
-    // ═══════════════════════════════════════════════════════════
+    // KONDISI 1-3: Ada session lokal → validate
     if (uid && token && (uid.startsWith('M-') || uid.startsWith('G-'))) {
       try {
         const data = await API.validateGuestSession(uid, token);
@@ -157,7 +141,6 @@ async function ensureGuestSession() {
         purgeUserLocalState(uid);
       } catch(e) {
         console.warn('Session validation error:', e);
-        // Network error → jangan purge, tapi return null (caller handle)
         if (String(e.message).includes('Server sedang sibuk') ||
             String(e.message).includes('Gagal resolve')) {
           return null;
@@ -165,9 +148,7 @@ async function ensureGuestSession() {
       }
     }
     
-    // ═══════════════════════════════════════════════════════════
     // KONDISI 2: Tidak ada session / invalid → create fresh guest
-    // ═══════════════════════════════════════════════════════════
     try {
       const ua = (navigator.userAgent || 'unknown').substring(0, 100);
       const data = await API.createGuestSession(ua, '');
@@ -207,7 +188,6 @@ async function ensureGuestSession() {
 function openGate(mode = 'first') {
   gateMode = mode;
   
-  // Safety: tutup headline popup kalau terbuka
   const headlineOverlay = document.getElementById('headlineOverlay');
   if (headlineOverlay && headlineOverlay.classList.contains('open')) {
     if (typeof closeHeadlinePopup === 'function') closeHeadlinePopup();
@@ -242,7 +222,7 @@ function openGate(mode = 'first') {
   }
 }
 
-// ===== SAVE IDENTITY (submit ke server) =====
+// ===== SAVE IDENTITY =====
 async function saveIdentity() {
   const input = document.getElementById('gate-input');
   if (!input) return;
@@ -266,7 +246,6 @@ async function saveIdentity() {
     return;
   }
   
-  // Disable input selama proses
   input.disabled = true;
   const saveBtn = document.getElementById('gate-save-btn');
   if (saveBtn) saveBtn.disabled = true;
@@ -275,12 +254,8 @@ async function saveIdentity() {
     const data = await API.updateIgnSelf(token, newIgn);
     
     if (data.status === 'success') {
-      // Update memory (BUKAN localStorage)
       window.myIGN = data.ign || newIgn;
-      
-      // Re-render UI
       updateIdentityUI();
-      
       closeGate(true);
       
       setTimeout(() => {
@@ -323,7 +298,6 @@ function closeGate(skipMenu = false) {
     if (window.loginModalPreviousState) window.loginModalPreviousState = null;
   }
   
-  // Guard: kalau needsName dan myIGN kosong, jangan tutup
   if (gateMode === 'first' && !window.myIGN) {
     const input = document.getElementById('gate-input');
     if (input) {
@@ -367,9 +341,18 @@ function closeGate(skipMenu = false) {
   }, 500);
 }
 
-// ===== ENTRY POINT =====
-document.addEventListener('DOMContentLoaded', async () => {
-  // 1. Input handler (sync, biar gate langsung interaktif)
+// ══════════════════════════════════════════════════════════════════
+// ENTRY POINT — 2 JALUR PARALEL
+// ══════════════════════════════════════════════════════════════════
+document.addEventListener('DOMContentLoaded', () => {
+  const stage = document.getElementById('stage');
+  
+  // ═══════════════════════════════════════════════════════════
+  // JALUR 2: STAGE TAMPIL INSTAN (sync, tidak tunggu validasi)
+  // ═══════════════════════════════════════════════════════════
+  if (stage) stage.classList.remove('gate-first');
+  
+  // Input handler sync
   const input = document.getElementById('gate-input');
   if (input) {
     input.addEventListener('keypress', (e) => {
@@ -377,40 +360,37 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
   
-  // 2. Sembunyikan UI sementara (loading state)
-  const stage = document.getElementById('stage');
-  if (stage) stage.classList.add('gate-first');
-  
-  // 3. Warm up auth URL (async, tidak blocking)
+  // Warm up auth URL (async, tidak blocking)
   if (typeof getAuthConfig === 'function') {
     getAuthConfig().catch(() => {});
   }
   
-  // 4. Tunggu session (blocking untuk gate detection)
-  const session = await ensureGuestSession();
-  
-  if (!session) {
-    console.error('❌ Tidak bisa membuat sesi. Cek koneksi.');
-    // Tetap buka gate (user bisa retry manual)
-    openGate('first');
-    return;
-  }
-  
-  console.log('✅ Session siap:', session.uid, 'ign:', session.ign || '(kosong)');
-  
-  // 5. Gate detection berdasarkan server state
-  if (session.needsName) {
-    // KONDISI 3: Session valid tapi ign kosong → minta nama
-    if (stage) stage.classList.add('gate-first');
-    openGate('first');
-    console.log('🔓 Gate opened (needs name)');
-  } else {
-    // KONDISI 4: Session valid + ign ada → tampil UI
-    if (stage) stage.classList.remove('gate-first');
-    updateIdentityUI();
-    closeGate(true);
-    console.log('✅ UI shown, ign:', session.ign);
-  }
+  // ═══════════════════════════════════════════════════════════
+  // JALUR 1: VALIDASI (background, tidak block DOMContentLoaded)
+  // ═══════════════════════════════════════════════════════════
+  (async () => {
+    const session = await ensureGuestSession();
+    
+    if (!session) {
+      console.error('❌ Tidak bisa membuat sesi. Cek koneksi.');
+      openGate('first');
+      return;
+    }
+    
+    console.log('✅ Session siap:', session.uid, 'ign:', session.ign || '(kosong)');
+    
+    if (session.needsName) {
+      // KONDISI 3: Session valid tapi ign kosong → gate tampil
+      if (stage) stage.classList.add('gate-first');
+      openGate('first');
+      console.log('🔓 Gate opened (needs name)');
+    } else {
+      // KONDISI 4: Session valid + ign ada → tutup gate, tampil UI
+      updateIdentityUI();
+      closeGate(true);
+      console.log('✅ UI shown, ign:', session.ign);
+    }
+  })();
 });
 
 // ===== EXPOSE =====
@@ -423,4 +403,4 @@ window.isMember = isMember;
 window.sanitizeIGN = sanitizeIGN;
 window.ensureGuestSession = ensureGuestSession;
 
-console.log('✅ identity.js V3 loaded (Server-Authoritative IGN)');
+console.log('✅ identity.js V4 loaded (3 Jalur Paralel)');
