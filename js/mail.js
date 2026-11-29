@@ -25,18 +25,11 @@ function isMember() {
 // ==========================================
 // INIT
 // ==========================================
-document.addEventListener('DOMContentLoaded', async () => {
-  // 🎯 Tunggu session validated/purged dulu — cegah render cache uid lama
-  if (typeof window.ensureGuestSession === 'function') {
-    try {
-      await window.ensureGuestSession();
-    } catch(e) {
-      console.warn('ensureGuestSession di mail.js:', e);
-    }
-  }
-  
+document.addEventListener('DOMContentLoaded', () => {
+  // Render dari cache dulu (instan, tanpa tunggu session)
   const loaded = loadMailFromCache();
   
+  // Fetch fresh di background — fetchMailFresh punya guard requireSession()
   setTimeout(() => {
     fetchMailFresh();
   }, loaded ? 500 : 100);
