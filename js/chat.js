@@ -476,4 +476,4 @@ window.scrollChatToBottom = scrollChatToBottom;
 window.isChatMaximized = isChatMaximized;
 window.minimizeChatBox = minimizeChatBox;
 
-console.log('✅ chat.js loaded (V10 — Prefix ADM- support)');
+console.log('✅ chat.js loaded');
