@@ -4,19 +4,36 @@
 
 // ===== KONFIG =====
 const STORAGE_UID = 'u_uid';
-const STORAGE_IGN = 'u_ign';
+const STORAGE_TOKEN = 'umbrella_session_token';
 
 // ===== INISIALISASI =====
 window.myUID = localStorage.getItem(STORAGE_UID) || '';
-window.myIGN = localStorage.getItem(STORAGE_IGN) || '';
-// Note: Guest UID sekarang dibuat server-side via ensureGuestSession()
+window.myIGN = '';  // ← selalu kosong saat load, diisi dari server
 
 let gateMode = 'first';
 
 // ===== UI =====
 function updateIdentityUI() {
-  const display = document.getElementById('current-ign-display');
-  if (display) display.innerText = window.myIGN || 'Guest';
+  const ign = window.myIGN || '';
+  console.log('[updateIdentityUI] myIGN:', ign || '(kosong)');
+  
+  // Update semua tempat yang display IGN
+  const displays = [
+    'current-ign-display',
+    'modal-ign-display',
+    'chat-ign-display',
+    'user-name-display'
+  ];
+  
+  displays.forEach(id => {
+    const el = document.getElementById(id);
+    if (el) {
+      el.innerText = ign || 'Guest';
+    }
+  });
+  
+  // Update window.myIGN untuk caller lain (kalau ada module yang baca)
+  window.myIGN = ign;
 }
 
 function showGateMessage(msg, type = 'error') {
@@ -151,11 +168,10 @@ function openGate(mode = 'first') {
 async function saveIdentity() {
   const input = document.getElementById('gate-input');
   if (!input) return;
-
-  clearGateMessage();
-
-  const result = sanitizeIGN(input.value);
   
+  clearGateMessage();
+  
+  const result = sanitizeIGN(input.value);
   if (result.error) {
     input.focus();
     input.style.color = '#ff6666';
@@ -163,18 +179,16 @@ async function saveIdentity() {
     showGateMessage(result.error);
     return;
   }
-
+  
   const newIgn = result.value;
-
-  // ═══════════════════════════════════════════════════════════════
-  // SYNC KE SERVER (source of truth)
-  // ═══════════════════════════════════════════════════════════════
-  const token = localStorage.getItem('umbrella_session_token');
+  const token = localStorage.getItem(STORAGE_TOKEN);
+  
   if (!token) {
     showGateMessage('Sesi tidak valid. Refresh halaman.');
     return;
   }
   
+  // Disable input selama proses
   input.disabled = true;
   const saveBtn = document.getElementById('gate-save-btn');
   if (saveBtn) saveBtn.disabled = true;
@@ -183,10 +197,12 @@ async function saveIdentity() {
     const data = await API.updateIgnSelf(token, newIgn);
     
     if (data.status === 'success') {
+      // ✅ Update memory (bukan lokal)
       window.myIGN = data.ign;
-      localStorage.setItem(STORAGE_IGN, data.ign);
       
+      // ✅ Re-render UI
       updateIdentityUI();
+      
       closeGate(true);
       
       setTimeout(() => {
@@ -301,26 +317,22 @@ function closeGate(skipMenu = false) {
 // bukan hanya uid + token. User baru tidak boleh lihat data lama.
 // ==========================================
 function purgeUserLocalState(oldUid) {
-  // === localStorage: user-scoped ===
   localStorage.removeItem('u_uid');
-  localStorage.removeItem('u_ign');
+  localStorage.removeItem('umbrella_session_token');
+  localStorage.removeItem('u_web_uid');
   localStorage.removeItem('u_class');
   localStorage.removeItem('u_ign_changed_at');
-  localStorage.removeItem('umbrella_session_token');
   localStorage.removeItem('umbrella_member_session');
   localStorage.removeItem('umbrella_mute_expiry');
+  localStorage.removeItem('u_ign');  // ← tetap hapus (cleanup kalau ada sisa)
   
-  // Per-uid mail read marker
   if (oldUid) {
     localStorage.removeItem('umbrella_mail_read_' + oldUid);
   }
   
-  // === In-memory ===
   window.myUID = '';
   window.myIGN = '';
   
-  // === sessionStorage: semua umbrella_* ===
-  // (chat cache, mail cache, stamp, headline seen, mute notif, dll)
   Object.keys(sessionStorage).forEach(key => {
     if (key.startsWith('umbrella_')) {
       sessionStorage.removeItem(key);
@@ -342,79 +354,63 @@ async function ensureGuestSession() {
     const current = __guestSessionPromise;
     const result = await current;
     if (result) return result;
-    // Failed (rate-limit / network) → reset supaya bisa retry
-    // Guard: hanya reset kalau masih promise yang sama
-    // (cegah race condition jika ada caller lain sudah mulai baru)
     if (__guestSessionPromise === current) __guestSessionPromise = null;
     if (__guestSessionPromise) return __guestSessionPromise;
   }
   
   __guestSessionPromise = (async () => {
-    const token = localStorage.getItem('umbrella_session_token');
-    const uid = localStorage.getItem('u_uid');
+    const token = localStorage.getItem(STORAGE_TOKEN);
+    const uid = localStorage.getItem(STORAGE_UID);
     
-    // === M- SESSION (member) ===
-    if (uid && uid.startsWith('M-') && token) {
+    // ═══════════════════════════════════════════════════════════
+    // KONDISI 1: Ada session lokal → validate
+    // ═══════════════════════════════════════════════════════════
+    if (uid && token && (uid.startsWith('M-') || uid.startsWith('G-'))) {
       try {
         const data = await API.validateGuestSession(uid, token);
+        
         if (data.valid) {
           window.myUID = uid;
-          // ═══ SYNC IGN DARI SERVER ═══
-          if (data.ign) {
-            window.myIGN = data.ign;
-            localStorage.setItem(STORAGE_IGN, data.ign);
-            console.log('✅ IGN Member loaded :', data.ign);
-          }
-          return { uid, token, ign: data.ign || '' };
+          window.myIGN = data.ign || '';  // ← dari server, tidak ke lokal
+          console.log('✅ Session valid (' + uid + '), ign:', data.ign || '(kosong)');
+          return { 
+            valid: true, 
+            uid, 
+            token, 
+            ign: data.ign || '',
+            needsName: !data.ign  // ← flag: butuh set nama
+          };
         }
+        
+        // Session invalid → purge + create fresh
+        console.log('❌ Session invalid, purging');
+        purgeUserLocalState(uid);
       } catch(e) {
-        console.warn('Session validation error (M-):', e);
+        console.warn('Session validation error:', e);
       }
-      purgeUserLocalState(uid);
     }
     
-    // === G- SESSION (guest) ===
-    if (uid && uid.startsWith('G-') && token) {
-      try {
-        const data = await API.validateGuestSession(uid, token);
-        if (data.valid) {
-          window.myUID = uid;
-          // ═══ SYNC IGN DARI SERVER ═══
-          if (data.ign) {
-            window.myIGN = data.ign;
-            localStorage.setItem(STORAGE_IGN, data.ign);
-            console.log('✅ IGN Guest loaded :', data.ign);
-          }
-          return { uid, token, ign: data.ign || '' };
-        }
-      } catch(e) {
-        console.warn('Session validation error (G-):', e);
-      }
-      purgeUserLocalState(uid);
-    }
-    
-    // === CREATE FRESH GUEST SESSION ===
+    // ═══════════════════════════════════════════════════════════
+    // KONDISI 2: Tidak ada session / invalid → create fresh guest
+    // ═══════════════════════════════════════════════════════════
     try {
       const ua = (navigator.userAgent || 'unknown').substring(0, 100);
-      
-      // ═══ Ambil IGN dari localStorage (user mungkin sudah set sebelum session dibuat) ═══
-      const pendingIgn = localStorage.getItem(STORAGE_IGN) || '';
-      
-      const data = await API.createGuestSession(ua, pendingIgn);
+      const data = await API.createGuestSession(ua, '');  // ← tidak kirim ign
       
       if (data.status === 'success' && data.uid && data.sessionToken) {
-        localStorage.setItem('u_uid', data.uid);
-        localStorage.setItem('umbrella_session_token', data.sessionToken);
+        localStorage.setItem(STORAGE_UID, data.uid);
+        localStorage.setItem(STORAGE_TOKEN, data.sessionToken);
         window.myUID = data.uid;
+        window.myIGN = data.ign || '';  // ← server sanitized
         
-        // ═══ Simpan IGN dari server (sanitized) ═══
-        if (data.ign) {
-          window.myIGN = data.ign;
-          localStorage.setItem(STORAGE_IGN, data.ign);
-        }
-        
-        console.log('✅ Guest session created:', data.uid, 'ign:', data.ign);
-        return { uid: data.uid, token: data.sessionToken, ign: data.ign || '' };
+        console.log('✅ Guest session created:', data.uid, 'ign:', data.ign || '(kosong)');
+        return { 
+          valid: true, 
+          uid: data.uid, 
+          token: data.sessionToken, 
+          ign: data.ign || '',
+          needsName: !data.ign
+        };
       }
       
       if (data.status === 'rate_limited') {
@@ -434,23 +430,9 @@ async function ensureGuestSession() {
 
 // ===== INISIALISASI =====
 document.addEventListener('DOMContentLoaded', async () => {
-  // ==========================================
-  // 1. GATE STATE — SYNCHRONOUS (no network wait)
-  // ==========================================
-  if (!window.myIGN) {
-    // First timer → buka gate INSTAN
-    // gate-first dari HTML tetap aktif → semua element hidden
-    openGate('first');
-  } else {
-    // Return user → remove gate-first → semua element muncul
-    const stage = document.getElementById('stage');
-    if (stage) stage.classList.remove('gate-first');
-    updateIdentityUI();
-  }
-  
-  // ==========================================
-  // 2. INPUT HANDLER — SYNCHRONOUS
-  // ==========================================
+  // ═══════════════════════════════════════════════════════════
+  // 1. INPUT HANDLER (sync, biar gate langsung interaktif)
+  // ═══════════════════════════════════════════════════════════
   const input = document.getElementById('gate-input');
   if (input) {
     input.addEventListener('keypress', (e) => {
@@ -458,22 +440,46 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
   
-  // ==========================================
-  // 3. GUEST SESSION — BACKGROUND (no await blocking UI)
-  // ==========================================
+  // ═══════════════════════════════════════════════════════════
+  // 2. GATE STATE — TUNGGU SESSION RESULT
+  // ═══════════════════════════════════════════════════════════
+  const stage = document.getElementById('stage');
   
-  // Warm up auth URL (async, tidak blocking) — dipakai logout beacon nanti
+  // Sementara: sembunyikan UI, tampilkan loading
+  if (stage) stage.classList.add('gate-first');
+  
+  // Warm up auth URL (async)
   if (typeof getAuthConfig === 'function') {
     getAuthConfig().catch(() => {});
   }
   
+  // Tunggu session (blocking untuk gate detection)
   const session = await ensureGuestSession();
+  
   if (!session) {
-    console.error('❌ Tidak bisa membuat sesi. Guest tidak bisa chat/mail.');
-    // User tetap bisa lihat UI + gate. Chat/mail akan fail dengan aman
-    // via requireSession() — chat-input.js & mail.js sudah handle
+    console.error('❌ Tidak bisa membuat sesi.');
+    // Tetap buka gate
+    openGate('first');
+    return;
+  }
+  
+  console.log('✅ Session siap:', session.uid, 'ign:', session.ign || '(kosong)');
+  
+  // ═══════════════════════════════════════════════════════════
+  // 3. GATE DETECTION — 3 KONDISI
+  // ═══════════════════════════════════════════════════════════
+  
+  if (session.needsName) {
+    // KONDISI 3: Session valid tapi ign kosong
+    if (stage) stage.classList.add('gate-first');
+    openGate('first');
+    console.log('🔓 Gate opened (needs name)');
   } else {
-    console.log('✅ Session siap:', session.uid);
+    // KONDISI 4: Session valid + ign ada
+    if (stage) stage.classList.remove('gate-first');
+    updateIdentityUI();
+    closeGate(true);  // pastikan gate tertutup
+    console.log('✅ UI shown, ign:', session.ign);
   }
 });
 
