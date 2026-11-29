@@ -64,6 +64,68 @@ function sanitizeIGN(raw) {
 }
 
 // ═══════════════════════════════════════════════════════════════
+// BACKWARD COMPAT — ensureGuestSession
+// Dipakai oleh utils.js requireSession()
+// Return { uid, token } kalau valid, null kalau gagal
+// ═══════════════════════════════════════════════════════════════
+let __ensureGuestSessionPromise = null;
+
+async function ensureGuestSession() {
+  // Kalau sudah ada promise yang jalan, return yang sama
+  if (__ensureGuestSessionPromise) return __ensureGuestSessionPromise;
+  
+  __ensureGuestSessionPromise = (async () => {
+    // Cek memory dulu (kalau initGate sudah selesai)
+    if (window.myUID && window.myIGN) {
+      const token = localStorage.getItem(STORAGE_TOKEN);
+      if (token) return { uid: window.myUID, token };
+    }
+    
+    // Cek credentials di localStorage
+    const uid = localStorage.getItem(STORAGE_UID) || '';
+    const token = localStorage.getItem(STORAGE_TOKEN) || '';
+    
+    if (!uid || !token) {
+      // Tidak ada credentials — guest belum create session
+      // Tunggu initGate selesai (dipanggil di DOMContentLoaded)
+      // Kalau initGate belum jalan, return null (chat/mail akan handle error)
+      return null;
+    }
+    
+    // Validate session
+    try {
+      const data = await API.validateGuestSession(uid, token);
+      
+      if (!data.valid) {
+        purgeUserLocalState(uid);
+        return null;
+      }
+      
+      window.myUID = uid;
+      window.myIGN = data.ign || '';
+      
+      if (!window.myIGN) {
+        // IGN kosong — tampilkan gate fillIgn
+        openGate('fillIgn');
+        return null;  // belum bisa chat/mail sampai IGN diisi
+      }
+      
+      return { uid, token };
+    } catch(e) {
+      console.error('ensureGuestSession validate error:', e);
+      return null;
+    }
+  })();
+  
+  // Reset promise setelah selesai (untuk retry berikutnya kalau gagal)
+  const result = await __ensureGuestSessionPromise;
+  if (!result) __ensureGuestSessionPromise = null;
+  return result;
+}
+
+window.ensureGuestSession = ensureGuestSession;
+
+// ═══════════════════════════════════════════════════════════════
 // INIT GATE — 4 kasus
 // ═══════════════════════════════════════════════════════════════
 async function initGate() {
