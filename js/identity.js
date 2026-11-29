@@ -1,22 +1,25 @@
 /**
- * identity.js — Identity Gate + UID/IGN + Ganti Nama (Cooldown 24 jam)
- * V2 — Prefix G- untuk Guest + Sanitasi IGN
+ * identity.js — Web Publik Gate V3
+ * 
+ * Flow:
+ * 1. No credentials → gate create → createGuestSession(ign)
+ * 2. Credentials ada → validateGuestSession
+ *    a. Valid + IGN ada → tampil
+ *    b. Valid + IGN kosong → gate fillIgn → updateIgnSelf
+ *    c. Invalid → purge + gate create
  */
 
-// ===== KONFIG =====
-const NAMA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const STORAGE_UID = 'u_uid';
-const STORAGE_IGN = 'u_ign';
-const STORAGE_LAST_CHANGE = 'u_ign_changed_at';
+const STORAGE_TOKEN = 'umbrella_session_token';
 
-// ===== INISIALISASI =====
-window.myUID = localStorage.getItem(STORAGE_UID) || '';
-window.myIGN = localStorage.getItem(STORAGE_IGN) || '';
-// Note: Guest UID sekarang dibuat server-side via ensureGuestSession()
+window.myUID = '';
+window.myIGN = '';
 
-let gateMode = 'first';
+let gateMode = 'create';  // 'create' | 'fillIgn'
 
-// ===== UI =====
+// ═══════════════════════════════════════════════════════════════
+// UI Helpers
+// ═══════════════════════════════════════════════════════════════
 function updateIdentityUI() {
   const display = document.getElementById('current-ign-display');
   if (display) display.innerText = window.myIGN || 'Guest';
@@ -38,150 +41,119 @@ function clearGateMessage() {
   el.classList.remove('show', 'success');
 }
 
-// ===== VALIDASI IGN =====
+// ═══════════════════════════════════════════════════════════════
+// Sanitasi IGN (mirror backend)
+// ═══════════════════════════════════════════════════════════════
 function sanitizeIGN(raw) {
   if (!raw || typeof raw !== 'string') return { error: 'Nama tidak boleh kosong' };
-  
   let value = raw.trim();
-  
-  // Remove control chars + zero-width + bidi marks (anti visual spoofing)
-  // Range:
-  //  \u0000-\u001F  control
-  //  \u007F         DEL
-  //  \u061C         Arabic Letter Mark
-  //  \u200B-\u200F  ZWSP, ZWNJ, ZWJ, LRM, RLM
-  //  \u202A-\u202E  LRE, RLE, PDF, LRO, RLO
-  //  \u2066-\u2069  LRI, RLI, FSI, PDI
-  //  \uFEFF         BOM
   value = value.replace(/[\u0000-\u001F\u007F\u061C\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g, '');
-  
-  // Remove leading formula chars
   value = value.replace(/^[=+\-@]+/, '');
-  
-  // Collapse spaces
   value = value.replace(/\s+/g, ' ').trim();
   
-  // Normalize untuk deteksi "admin" (l33t reverse)
   const normalized = value.toLowerCase()
     .replace(/0/g, 'o').replace(/1|!|\|/g, 'i').replace(/3/g, 'e')
     .replace(/4|@/g, 'a').replace(/5|\$/g, 's').replace(/7/g, 't')
-    .replace(/8/g, 'b').replace(/9/g, 'g')
-    .replace(/[^a-z]/g, '');
+    .replace(/8/g, 'b').replace(/9/g, 'g').replace(/[^a-z]/g, '');
+  if (/admin/.test(normalized)) return { error: 'Nama tidak boleh mengandung kata "admin"' };
   
-  if (/admin/.test(normalized)) {
-    return { error: 'Nama tidak boleh mengandung kata "admin"' };
-  }
-  
-  // Strip HTML special chars (defense in depth)
   value = value.replace(/[<>"']/g, '');
-  
-  if (value.length > 15) {
-    value = value.substring(0, 15).trim();
-  }
-  
-  if (value === '') {
-    return { error: 'Nama tidak boleh kosong' };
-  }
-  
+  if (value.length > 15) value = value.substring(0, 15).trim();
+  if (value === '') return { error: 'Nama tidak boleh kosong' };
   return { value: value };
 }
 
-// ===== COOLDOWN =====
-function cekCooldownGantiNama() {
-  const lastChange = parseInt(localStorage.getItem(STORAGE_LAST_CHANGE)) || 0;
-  if (lastChange === 0) return { bisa: true, sisaMs: 0 };
-
-  const elapsed = Date.now() - lastChange;
-  const sisaMs = NAMA_COOLDOWN_MS - elapsed;
-
-  if (sisaMs <= 0) return { bisa: true, sisaMs: 0 };
-  return { bisa: false, sisaMs: sisaMs };
+// ═══════════════════════════════════════════════════════════════
+// INIT GATE — 4 kasus
+// ═══════════════════════════════════════════════════════════════
+async function initGate() {
+  const uid = localStorage.getItem(STORAGE_UID) || '';
+  const token = localStorage.getItem(STORAGE_TOKEN) || '';
+  
+  // === KASUS 1: No credentials → create guest ===
+  if (!uid || !token) {
+    console.log('🆕 No credentials → gate create');
+    openGate('create');
+    return;
+  }
+  
+  // === KASUS 2: Validate ===
+  try {
+    const data = await API.validateGuestSession(uid, token);
+    
+    if (!data.valid) {
+      console.warn('⚠️ Session invalid:', data.reason);
+      purgeUserLocalState(uid);
+      openGate('create');
+      return;
+    }
+    
+    window.myUID = uid;
+    window.myIGN = data.ign || '';
+    
+    // === KASUS 3: IGN ada → selesai ===
+    if (window.myIGN) {
+      console.log('✅ IGN ready:', window.myIGN);
+      updateIdentityUI();
+      return;
+    }
+    
+    // === KASUS 4: IGN kosong → gate fillIgn ===
+    console.log('⚠️ IGN kosong → gate fillIgn');
+    openGate('fillIgn');
+    
+  } catch(e) {
+    console.error('Validate error:', e.message);
+    openGate('create');
+  }
 }
 
-function formatSisaWaktu(ms) {
-  const totalMenit = Math.ceil(ms / 60000);
-  const jam = Math.floor(totalMenit / 60);
-  const menit = totalMenit % 60;
-  if (jam > 0) return `${jam} jam ${menit} menit`;
-  return `${menit} menit`;
-}
-
-// ===== CEK APAKAH MEMBER =====
-function isMember() {
-  const uid = localStorage.getItem('u_uid') || '';
-  return uid.startsWith('M-');
-}
-
-// ===== BUKA GATE =====
-function openGate(mode = 'first') {
-  gateMode = mode;
-
-  // 🎯 Safety: kalau headline popup somehow sudah terbuka, tutup dulu
+// ═══════════════════════════════════════════════════════════════
+// OPEN GATE — 2 mode
+// ═══════════════════════════════════════════════════════════════
+function openGate(mode) {
+  gateMode = mode || 'create';
+  
   const headlineOverlay = document.getElementById('headlineOverlay');
   if (headlineOverlay && headlineOverlay.classList.contains('open')) {
     if (typeof closeHeadlinePopup === 'function') closeHeadlinePopup();
   }
-
+  
   const gate = document.getElementById('gatekeeper');
   const input = document.getElementById('gate-input');
   const label = document.querySelector('.gate-label');
   const stage = document.getElementById('stage');
   if (!gate || !input) return;
-
+  
   clearGateMessage();
-
+  
   if (stage) {
     stage.classList.remove('gate-first', 'gate-edit-mode');
-
-    if (mode === 'change') {
-      stage.classList.add('gate-edit-mode');
-    } else {
-      stage.classList.add('gate-first');
-    }
+    if (mode === 'create') stage.classList.add('gate-first');
   }
-
-  if (mode === 'change') {
-    const cd = cekCooldownGantiNama();
-    if (!cd.bisa) {
-      if (label) label.innerText = 'Ganti Nama';
-      input.value = window.myIGN || '';
-      input.disabled = true;
-      showGateMessage('Kamu hanya bisa ganti nama 1× per 24 jam. Sisa: ' + formatSisaWaktu(cd.sisaMs));
-      gate.classList.add('open');
-      if (typeof updateButtons === 'function') updateButtons();
-      return;
-    }
-
-    if (label) label.innerText = 'Ganti Nama Anda';
-    input.value = window.myIGN || '';
-    input.disabled = false;
-  } else {
-    if (label) label.innerText = 'Masukan Nama Anda';
-    input.value = '';
-    input.disabled = false;
-  }
-
+  
+  if (label) label.innerText = 'Masukan Nama Anda';
+  input.value = window.myIGN || '';
+  input.disabled = false;
+  
   gate.classList.add('open');
-
   if (typeof updateButtons === 'function') updateButtons();
-
-  if (input && !input.disabled && window.innerWidth >= 768) {
-    setTimeout(() => {
-      input.focus();
-      input.select();
-    }, 300);
+  
+  if (input && window.innerWidth >= 768) {
+    setTimeout(() => { input.focus(); input.select(); }, 300);
   }
 }
 
-// ===== SIMPAN IDENTITY =====
-function saveIdentity() {
+// ═══════════════════════════════════════════════════════════════
+// SAVE IDENTITY
+// ═══════════════════════════════════════════════════════════════
+async function saveIdentity() {
   const input = document.getElementById('gate-input');
   if (!input) return;
-
-  clearGateMessage();
-
-  const result = sanitizeIGN(input.value);
   
+  clearGateMessage();
+  
+  const result = sanitizeIGN(input.value);
   if (result.error) {
     input.focus();
     input.style.color = '#ff6666';
@@ -189,43 +161,81 @@ function saveIdentity() {
     showGateMessage(result.error);
     return;
   }
-
+  
   const newIgn = result.value;
-
-  if (gateMode === 'change' && newIgn === window.myIGN) {
-    showGateMessage('Nama baru sama dengan nama lama');
+  
+  // ═══════════════════════════════════════════════════════════
+  // MODE create
+  // ═══════════════════════════════════════════════════════════
+  if (gateMode === 'create') {
+    try {
+      const ua = (navigator.userAgent || 'unknown').substring(0, 100);
+      const data = await API.createGuestSession(ua, newIgn);
+      
+      if (data.status === 'success' && data.uid && data.sessionToken) {
+        localStorage.setItem(STORAGE_UID, data.uid);
+        localStorage.setItem(STORAGE_TOKEN, data.sessionToken);
+        window.myUID = data.uid;
+        window.myIGN = data.ign || newIgn;
+        
+        updateIdentityUI();
+        closeGate(true);
+        return;
+      }
+      
+      if (data.status === 'rate_limited') {
+        showGateMessage('Server sibuk. Coba lagi nanti.');
+      } else {
+        showGateMessage(data.message || 'Gagal membuat sesi');
+      }
+    } catch(e) {
+      showGateMessage('Koneksi gagal. Coba lagi.');
+    }
     return;
   }
-
-  window.myIGN = newIgn;
-  localStorage.setItem(STORAGE_IGN, window.myIGN);
-
-  if (gateMode === 'change') {
-    localStorage.setItem(STORAGE_LAST_CHANGE, Date.now().toString());
+  
+  // ═══════════════════════════════════════════════════════════
+  // MODE fillIgn (session ada, IGN kosong)
+  // ═══════════════════════════════════════════════════════════
+  if (gateMode === 'fillIgn') {
+    const token = localStorage.getItem(STORAGE_TOKEN);
+    if (!token) {
+      showGateMessage('Sesi tidak ditemukan. Muat ulang.');
+      return;
+    }
+    
+    try {
+      const data = await API.updateIgnSelf(token, newIgn);
+      
+      if (data.status === 'success') {
+        window.myIGN = data.ign;
+        updateIdentityUI();
+        closeGate(true);
+        return;
+      }
+      
+      if (data.reason === 'ign_already_set') {
+        showGateMessage('Nama sudah diatur. Memuat ulang...');
+        setTimeout(() => location.reload(), 1500);
+        return;
+      }
+      
+      showGateMessage(data.message || 'Gagal menyimpan nama');
+    } catch(e) {
+      showGateMessage('Koneksi gagal. Coba lagi.');
+    }
   }
-
-  updateIdentityUI();
-  closeGate(true);
-
-  setTimeout(() => {
-      if (typeof window.loadNpc === 'function') window.loadNpc();
-  }, 500);
 }
 
-// ===== TUTUP GATE =====
+// ═══════════════════════════════════════════════════════════════
+// CLOSE GATE
+// ═══════════════════════════════════════════════════════════════
 function closeGate(skipMenu = false) {
   const gate = document.getElementById('gatekeeper');
   const stage = document.getElementById('stage');
   if (!gate) return;
-
-  // Reset login state kalau ada
-  if (typeof loginModalPreviousState !== 'undefined') {
-      if (window.loginModalPreviousState) {
-          window.loginModalPreviousState = null;
-      }
-  }
-
-  if (gateMode === 'first' && !window.myIGN) {
+  
+  if (!window.myIGN) {
     const input = document.getElementById('gate-input');
     if (input) {
       input.focus();
@@ -234,67 +244,31 @@ function closeGate(skipMenu = false) {
     }
     return;
   }
-
-  const wasEditMode = (gateMode === 'change');
-
+  
   gate.classList.remove('open');
   clearGateMessage();
-
+  
   const input = document.getElementById('gate-input');
   if (input) input.disabled = false;
-
-  if (wasEditMode && !skipMenu && stage) {
-    stage.classList.add('modal-open');
-  }
-
+  
   if (stage) stage.classList.remove('gate-edit-mode', 'gate-first');
-
-  gateMode = 'first';
-
+  
+  gateMode = 'create';
+  
   if (typeof updateButtons === 'function') updateButtons();
-
-  if (!wasEditMode) {
-    if (typeof initHeadlineDisplay === 'function') {
-      setTimeout(() => {
-        initHeadlineDisplay();
-      }, 300);
-    }
-  }
-
-  if (wasEditMode) {
-      if (skipMenu) {
-          if (typeof goHome === 'function') goHome();
-      } else {
-          setTimeout(() => {
-              if (typeof openModal === 'function') openModal();
-          }, 100);
-      }
-  }
-
-  if (typeof cekStatusAkun === 'function') {
-    setTimeout(() => {
-      const result = cekStatusAkun();  // sekarang sinkron
-      if (result.hasAccount && result.webUID) {
-        const currentUid = localStorage.getItem('u_uid');
-        if (result.webUID !== currentUid) {
-          if (typeof updateModalMenuItems === 'function') updateModalMenuItems();
-        }
-      }
-    }, 600);
+  if (typeof initHeadlineDisplay === 'function') {
+    setTimeout(() => initHeadlineDisplay(), 300);
   }
   
   setTimeout(() => {
-      if (typeof window.loadNpc === 'function') window.loadNpc();
+    if (typeof window.loadNpc === 'function') window.loadNpc();
   }, 500);
 }
 
-// ==========================================
-// 🎯 PURGE FULL USER LOCAL STATE
-// Dipanggil saat token invalid — hapus SEMUA jejak user,
-// bukan hanya uid + token. User baru tidak boleh lihat data lama.
-// ==========================================
+// ═══════════════════════════════════════════════════════════════
+// PURGE LOCAL STATE
+// ═══════════════════════════════════════════════════════════════
 function purgeUserLocalState(oldUid) {
-  // === localStorage: user-scoped ===
   localStorage.removeItem('u_uid');
   localStorage.removeItem('u_ign');
   localStorage.removeItem('u_web_uid');
@@ -304,127 +278,22 @@ function purgeUserLocalState(oldUid) {
   localStorage.removeItem('umbrella_member_session');
   localStorage.removeItem('umbrella_mute_expiry');
   
-  // Per-uid mail read marker
-  if (oldUid) {
-    localStorage.removeItem('umbrella_mail_read_' + oldUid);
-  }
+  if (oldUid) localStorage.removeItem('umbrella_mail_read_' + oldUid);
   
-  // === In-memory ===
   window.myUID = '';
   window.myIGN = '';
   
-  // === sessionStorage: semua umbrella_* ===
-  // (chat cache, mail cache, stamp, headline seen, mute notif, dll)
   Object.keys(sessionStorage).forEach(key => {
-    if (key.startsWith('umbrella_')) {
-      sessionStorage.removeItem(key);
-    }
+    if (key.startsWith('umbrella_')) sessionStorage.removeItem(key);
   });
   
   console.log('🧹 Purge local state (oldUid=' + (oldUid || 'none') + ')');
 }
 
-window.purgeUserLocalState = purgeUserLocalState;
-
-// ==========================================
-// 🎯 ENSURE GUEST SESSION (server-issued via GAS1)
-// ==========================================
-let __guestSessionPromise = null;
-
-async function ensureGuestSession() {
-  if (__guestSessionPromise) {
-    const current = __guestSessionPromise;
-    const result = await current;
-    if (result) return result;
-    // Failed (rate-limit / network) → reset supaya bisa retry
-    // Guard: hanya reset kalau masih promise yang sama
-    // (cegah race condition jika ada caller lain sudah mulai baru)
-    if (__guestSessionPromise === current) __guestSessionPromise = null;
-    if (__guestSessionPromise) return __guestSessionPromise;
-  }
-  
-  __guestSessionPromise = (async () => {
-    const token = localStorage.getItem('umbrella_session_token');
-    const uid = localStorage.getItem('u_uid');
-    
-    // === M- SESSION (member verified) ===
-    if (uid && uid.startsWith('M-') && token) {
-      try {
-        const data = await API.validateGuestSession(uid, token);
-        if (data.valid) {
-          window.myUID = uid;
-          return { uid, token };
-        }
-      } catch(e) {
-        console.warn('Session validation error (M-):', e);
-      }
-      // Token invalid / expired → purge full
-      purgeUserLocalState(uid);
-    }
-    
-    // === G- SESSION (guest) ===
-    if (uid && uid.startsWith('G-') && token) {
-      try {
-        const data = await API.validateGuestSession(uid, token);
-        if (data.valid) {
-          window.myUID = uid;
-          console.log('✅ Guest session valid:', uid);
-          return { uid, token };
-        }
-      } catch(e) {
-        console.warn('Session validation error (G-):', e);
-      }
-      // Token invalid / expired → purge full
-      purgeUserLocalState(uid);
-    }
-    
-    // === CREATE FRESH GUEST SESSION ===
-    try {
-      const ua = (navigator.userAgent || 'unknown').substring(0, 100);
-      const data = await API.createGuestSession(ua);
-      
-      if (data.status === 'success' && data.uid && data.sessionToken) {
-        localStorage.setItem('u_uid', data.uid);
-        localStorage.setItem('umbrella_session_token', data.sessionToken);
-        window.myUID = data.uid;
-        console.log('✅ Guest session created:', data.uid);
-        return { uid: data.uid, token: data.sessionToken };
-      }
-      
-      if (data.status === 'rate_limited') {
-        console.warn('⚠️ Rate limited:', data.message);
-      } else {
-        console.error('Guest session failed:', data.message || data);
-      }
-    } catch(e) {
-      console.error('Guest session creation error:', e);
-    }
-    
-    return null;
-  })();
-  
-  return __guestSessionPromise;
-}
-
-// ===== INISIALISASI =====
+// ═══════════════════════════════════════════════════════════════
+// INIT
+// ═══════════════════════════════════════════════════════════════
 document.addEventListener('DOMContentLoaded', async () => {
-  // ==========================================
-  // 1. GATE STATE — SYNCHRONOUS (no network wait)
-  // ==========================================
-  if (!window.myIGN) {
-    // First timer → buka gate INSTAN
-    // gate-first dari HTML tetap aktif → semua element hidden
-    openGate('first');
-  } else {
-    // Return user → remove gate-first → semua element muncul
-    const stage = document.getElementById('stage');
-    if (stage) stage.classList.remove('gate-first');
-    updateIdentityUI();
-  }
-  
-  // ==========================================
-  // 2. INPUT HANDLER — SYNCHRONOUS
-  // ==========================================
   const input = document.getElementById('gate-input');
   if (input) {
     input.addEventListener('keypress', (e) => {
@@ -432,34 +301,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
   
-  // ==========================================
-  // 3. GUEST SESSION — BACKGROUND (no await blocking UI)
-  // ==========================================
-  
-  // Warm up auth URL (async, tidak blocking) — dipakai logout beacon nanti
   if (typeof getAuthConfig === 'function') {
     getAuthConfig().catch(() => {});
   }
   
-  const session = await ensureGuestSession();
-  if (!session) {
-    console.error('❌ Tidak bisa membuat sesi. Guest tidak bisa chat/mail.');
-    // User tetap bisa lihat UI + gate. Chat/mail akan fail dengan aman
-    // via requireSession() — chat-input.js & mail.js sudah handle
-  } else {
-    console.log('✅ Session siap:', session.uid);
-  }
+  await initGate();
 });
 
-// ===== EXPOSE =====
+// ═══════════════════════════════════════════════════════════════
+// EXPOSE
+// ═══════════════════════════════════════════════════════════════
 window.openGate = openGate;
 window.saveIdentity = saveIdentity;
 window.closeGate = closeGate;
 window.updateIdentityUI = updateIdentityUI;
-window.cekCooldownGantiNama = cekCooldownGantiNama;
 window.clearGateMessage = clearGateMessage;
-window.isMember = isMember;
 window.sanitizeIGN = sanitizeIGN;
-window.ensureGuestSession = ensureGuestSession;
+window.purgeUserLocalState = purgeUserLocalState;
+window.initGate = initGate;
 
-console.log('✅ identity.js loaded (V2 — Prefix G- + Sanitasi IGN)');
+console.log('✅ identity.js loaded (V3 — Gate flow 4 kasus)');
