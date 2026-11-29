@@ -350,4 +350,4 @@ window.updatePageClass = updatePageClass;
 window.updateModalMenuItems = updateModalMenuItems;
 window.isVerifiedUid = isVerifiedUid;
 
-console.log('✅ menu.js loaded (V5 — Chat Maximized Back)');
+console.log('✅ menu.js loaded');
