@@ -1226,4 +1226,4 @@ window.closeChangePasswordForm = closeChangePasswordForm;
 window.submitChangePassword = submitChangePassword;
 window.validateMemberSessionOnce = validateMemberSessionOnce;
 
-console.log('✅ kaitkan-akun.js loaded (V3 — Modal Konfirmasi Logout)');
+console.log('✅ akun.js loaded');
