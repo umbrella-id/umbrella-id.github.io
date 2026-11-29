@@ -3,10 +3,8 @@
  */
 
 // ===== KONFIG =====
-const NAMA_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const STORAGE_UID = 'u_uid';
 const STORAGE_IGN = 'u_ign';
-const STORAGE_LAST_CHANGE = 'u_ign_changed_at';
 
 // ===== INISIALISASI =====
 window.myUID = localStorage.getItem(STORAGE_UID) || '';
@@ -306,7 +304,6 @@ function purgeUserLocalState(oldUid) {
   // === localStorage: user-scoped ===
   localStorage.removeItem('u_uid');
   localStorage.removeItem('u_ign');
-  localStorage.removeItem('u_web_uid');
   localStorage.removeItem('u_class');
   localStorage.removeItem('u_ign_changed_at');
   localStorage.removeItem('umbrella_session_token');
