@@ -33,6 +33,27 @@ if (window.self !== window.top) {
 <link rel="stylesheet" href="css/gallery.css">
 <link rel="stylesheet" href="css/akun.css">
 
+<!-- Preconnect ke GAS (kurangi DNS + TLS handshake) -->
+<link rel="preconnect" href="https://script.google.com">
+<link rel="preconnect" href="https://script.googleusercontent.com">
+<link rel="dns-prefetch" href="https://script.google.com">
+<link rel="dns-prefetch" href="https://script.googleusercontent.com">
+
+<!-- Preload auth config (fire sebelum DOMContentLoaded) -->
+<script>
+(function() {
+  fetch('https://script.google.com/macros/s/AKfycbzlxIQc75KaCjn_05YhbQP3VMzP4W0NqpuJrGk8Vjm0F81NixhQ6RE_g55wMq_vf8cPVw/exec', {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({ action: 'getAuthConfig' })
+  }).then(r => r.json()).then(data => {
+    if (data.status === 'success' && data.activeUrl) {
+      window.__preloadAuthConfig = data;
+    }
+  }).catch(() => {});
+})();
+</script>
+
 </head>
 
 <!-- Preconnect ke GitHub raw (background dynamic) -->
