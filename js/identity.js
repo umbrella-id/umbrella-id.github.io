@@ -114,56 +114,33 @@ function isMember() {
 // ===== BUKA GATE =====
 function openGate(mode = 'first') {
   gateMode = mode;
-
-  // 🎯 Safety: kalau headline popup somehow sudah terbuka, tutup dulu
+  
   const headlineOverlay = document.getElementById('headlineOverlay');
   if (headlineOverlay && headlineOverlay.classList.contains('open')) {
     if (typeof closeHeadlinePopup === 'function') closeHeadlinePopup();
   }
-
+  
   const gate = document.getElementById('gatekeeper');
   const input = document.getElementById('gate-input');
   const label = document.querySelector('.gate-label');
   const stage = document.getElementById('stage');
   if (!gate || !input) return;
-
+  
   clearGateMessage();
-
+  
   if (stage) {
     stage.classList.remove('gate-first', 'gate-edit-mode');
-
-    if (mode === 'change') {
-      stage.classList.add('gate-edit-mode');
-    } else {
-      stage.classList.add('gate-first');
-    }
+    if (mode === 'first') stage.classList.add('gate-first');
   }
-
-  if (mode === 'change') {
-    const cd = cekCooldownGantiNama();
-    if (!cd.bisa) {
-      if (label) label.innerText = 'Ganti Nama';
-      input.value = window.myIGN || '';
-      input.disabled = true;
-      showGateMessage('Kamu hanya bisa ganti nama 1× per 24 jam. Sisa: ' + formatSisaWaktu(cd.sisaMs));
-      gate.classList.add('open');
-      if (typeof updateButtons === 'function') updateButtons();
-      return;
-    }
-
-    if (label) label.innerText = 'Ganti Nama Anda';
-    input.value = window.myIGN || '';
-    input.disabled = false;
-  } else {
-    if (label) label.innerText = 'Masukan Nama Anda';
-    input.value = '';
-    input.disabled = false;
-  }
-
+  
+  if (label) label.innerText = 'Masukan Nama Anda';
+  input.value = window.myIGN || '';
+  input.disabled = false;
+  
   gate.classList.add('open');
-
+  
   if (typeof updateButtons === 'function') updateButtons();
-
+  
   if (input && !input.disabled && window.innerWidth >= 768) {
     setTimeout(() => {
       input.focus();
