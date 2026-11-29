@@ -1,9 +1,5 @@
 /**
- * mail.js — Mail 2 Arah (User Side) V3 — Member Kategori Filter
- * 
- * Perubahan dari V2:
- * - Member hanya bisa kategori 'Umum'
- * - Guest bisa semua kategori (Umum, Request Join, Saran)
+ * mail.js — Mail 2 Arah (User Side)
  */
 
 let mailCurrentView = 'menu';
@@ -902,4 +898,4 @@ window.openMailFromNotif = openMailFromNotif;
 window.getMessageId = getMessageId;
 window.isMember = isMember;
 
-console.log("✅ mail.js loaded (V3 — Member Kategori Filter)");
+console.log("✅ mail.js loaded");
