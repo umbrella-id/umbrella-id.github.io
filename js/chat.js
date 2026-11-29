@@ -453,6 +453,9 @@ function stopPolling() {
 document.addEventListener('DOMContentLoaded', () => {
   ensureChatInner();
   const loaded = loadChatFromCache();
+  
+  // Polling jalan tanpa syarat — syncChat punya guard (skip kalau myUID/myIGN kosong)
+  // Setelah identity.js selesai, syncChat berikutnya (interval 4.5s) otomatis jalan
   setTimeout(() => {
     syncChat(true);
     startPolling();
